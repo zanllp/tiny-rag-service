@@ -1,25 +1,44 @@
 
-import { Pool } from "pg"
+import { Pool } from "pg";
 import {
   VectorStoreIndex,
   storageContextFromDefaults,
   Document,
-  Settings
-} from "llamaindex"
-import { promises as fs } from 'fs'
-import { SimpleDirectoryReader } from "@llamaindex/readers/directory"
-import { PGVectorStore } from "@llamaindex/postgres"
-import { GeminiEmbedding, GEMINI_MODEL } from "@llamaindex/google"
+  Settings,
+  SentenceSplitter, // Import the concrete splitter
+  NodeWithScore, // Import the type for retriever results
+} from "llamaindex";
+import { promises as fs } from "fs";
+import { SimpleDirectoryReader } from "@llamaindex/readers/directory";
+import { PGVectorStore } from "@llamaindex/postgres";
+import { GeminiEmbedding, Gemini, GEMINI_MODEL } from "@llamaindex/google";
 
-import dotenv from 'dotenv';
+import dotenv from "dotenv";
 dotenv.config();
-Settings.embedModel = new GeminiEmbedding()
+
+// --- Global LlamaIndex Settings ---
+
+// 1. Set the embedding model
+Settings.embedModel = new GeminiEmbedding();
+
+// 2. Set the LLM for response generation (Not needed for retrieval-only mode)
+// Settings.llm = new Gemini({ model: GEMINI_MODEL.GEMINI_2_0_FLASH });
+
+// 3. Set the node parser (for splitting documents into chunks)
+// This will be used by default when we call VectorStoreIndex.fromDocuments
+Settings.nodeParser = new SentenceSplitter({
+  chunkSize: 1024, // The maximum size of a chunk in tokens
+  chunkOverlap: 200, // The amount of overlap between chunks in tokens
+});
 
 // Initialize the PGVectorStore
 async function getVectorStore () {
   const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
   })
+// drop llamaindex_vector2 table if it exists
+ //  await pool.query('DROP TABLE IF EXISTS llamaindex_vector2');
+
   // 创建 vector 扩展和必要的表
   await pool.query(`
     CREATE EXTENSION IF NOT EXISTS vector;
@@ -104,18 +123,19 @@ export async function generateIndex (filePath: string): Promise<void> {
   console.log("Index generated and stored successfully.", res)
 }
 
-// Query the RAG pipeline
-export async function query (question: string): Promise<string> {
-  const vectorStore = await getVectorStore()
-  const index = await VectorStoreIndex.fromVectorStore(vectorStore)
+// Query the RAG pipeline to get raw retrieved nodes
+export async function query (question: string): Promise<NodeWithScore[]> {
+  const vectorStore = await getVectorStore();
+  const index = await VectorStoreIndex.fromVectorStore(vectorStore);
 
-  // Create a query engine
-  const queryEngine = index.asQueryEngine()
+  // Create a retriever
+  const retriever = index.asRetriever();
 
-  // Get the response
-  const response = await queryEngine.query({ query: question })
+  // Retrieve the top N most similar nodes (chunks)
+  const nodes = await retriever.retrieve(question);
 
-  return response.toString()
+  // Return the raw nodes with their scores
+  return nodes;
 }
 
 // Get all indexed documents (a simple implementation)
@@ -131,6 +151,6 @@ export async function getDocuments (): Promise<any[]> {
   const documents = allData
     .filter(row => row.metadata && row.metadata.file_name)
 
-  console.log('Processed documents:', documents)
+  console.log('Processed documents:', documents.length)
   return documents
 }
